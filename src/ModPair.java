@@ -6,7 +6,6 @@ import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipOutputStream;
 
 final class ModPair {
     private static final List<String> MOD_MARKERS = List.of(
@@ -44,23 +43,13 @@ final class ModPair {
         return program;
     }
 
-    private static void add(ZipOutputStream zip, String directory, Path file) throws IOException {
-        String name = file.getFileName().toString();
-        if (name.contains("\\") || name.contains(":")) {
-            throw new IOException("Недопустимое имя для архива Windows — " + name);
-        }
-        zip.putNextEntry(new ZipEntry(directory + "/" + name));
-        Files.copy(file, zip);
-        zip.closeEntry();
-    }
-
     // Write next to the destination and publish only a completed file. Never replace user files.
     @FunctionalInterface
-    private interface Writer {
+    interface Writer {
         void write(Path temporary) throws IOException;
     }
 
-    private static void writeNew(Path target, Writer writer) throws IOException {
+    static void writeNew(Path target, Writer writer) throws IOException {
         if (Files.exists(target)) throw new IOException("Файл уже существует — " + target);
         Path temporary = Files.createTempFile(target.getParent(), ".modpair-", ".tmp");
         try {
@@ -69,21 +58,6 @@ final class ModPair {
         } finally {
             Files.deleteIfExists(temporary);
         }
-    }
-
-    static void exportZip(Path jar, Path program, Path destination) throws IOException {
-        Path mod = mod(jar);
-        Path app = exe(program);
-        Path target = destination.toAbsolutePath().normalize();
-        if (!target.toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
-            throw new IOException("Выберите имя с расширением .zip");
-        }
-        writeNew(target, tmp -> {
-            try (var zip = new ZipOutputStream(Files.newOutputStream(tmp))) {
-                add(zip, "mods", mod);
-                add(zip, "apps", app);
-            }
-        });
     }
 
     record Plan(Path mod, Path mods, Path launcher, Path companion, String instance) {

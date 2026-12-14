@@ -2,6 +2,8 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 import java.util.prefs.Preferences;
@@ -18,10 +20,15 @@ public final class ModPairApp {
     private final Preferences prefs = Preferences.userRoot().node("ModPair");
     private final JFrame window = new JFrame("ModPair");
     private final JLabel status = label("Выбирайте моды и программы только из доверенных источников.", 13, MUTED);
-    private final JButton export = button("Собрать ZIP…", TEAL);
+    private final JButton export = button("Собрать JAR…", TEAL);
+    private final DefaultListModel<Path> files = new DefaultListModel<>();
+    private final JList<Path> selection = new JList<>(files);
+    private final JButton add = button("Добавить…", MUTED);
+    private final JButton remove = button("Убрать", MUTED);
+    private final JLabel count = label("", 13, MUTED);
     private final JButton launch = button("Перейти к запуску…", INK);
-    private final Choice mod = new Choice("mod", "Мод Minecraft", "jar");
-    private final Choice app = new Choice("app", "Приложение", "exe");
+    private final Choice mod = new Choice("mod", "Готовый JAR", "jar");
+    private final Choice app = new Choice("app", "Локальный EXE", "exe");
     private final Choice mods = new Choice("mods", "Папка mods", null);
     private final Choice launcher = new Choice("launcher", "Лаунчер", "exe");
     private final JCheckBox includeApp = new JCheckBox("Запустить и выбранное приложение");
@@ -118,7 +125,7 @@ public final class ModPairApp {
             if (value() != null) chooser.setSelectedFile(value().toFile());
             if (chooser.showDialog(window, "Выбрать") == JFileChooser.APPROVE_OPTION) {
                 set(chooser.getSelectedFile().getAbsolutePath());
-                if (this == app) includeApp.setSelected(false);
+                includeApp.setSelected(false);
                 refresh();
             }
         }
@@ -128,13 +135,55 @@ public final class ModPairApp {
         }
     }
 
+    private JPanel bundlePanel() {
+        selection.setVisibleRowCount(4);
+        selection.setFixedCellHeight(23);
+        selection.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+        selection.setForeground(INK);
+        selection.setSelectionBackground(TEAL);
+        selection.setSelectionForeground(Color.WHITE);
+        selection.getAccessibleContext().setAccessibleName("Исходные моды Fabric");
+        selection.addListSelectionListener(event -> remove.setEnabled(!busy && !selection.isSelectionEmpty()));
+        JScrollPane scroll = new JScrollPane(selection);
+        scroll.setBorder(BorderFactory.createLineBorder(new Color(0xC6D5D4)));
+        scroll.setPreferredSize(new Dimension(485, 100));
+        add.addActionListener(event -> {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setDialogTitle("Добавьте моды Fabric");
+            chooser.setMultiSelectionEnabled(true);
+            chooser.setFileFilter(new FileNameExtensionFilter("Моды Fabric (*.jar)", "jar"));
+            chooser.setAcceptAllFileFilterUsed(false);
+            if (!files.isEmpty()) chooser.setCurrentDirectory(files.lastElement().getParent().toFile());
+            if (chooser.showDialog(window, "Добавить") == JFileChooser.APPROVE_OPTION) {
+                for (var file : chooser.getSelectedFiles()) {
+                    Path path = file.toPath().toAbsolutePath().normalize();
+                    if (!files.contains(path)) files.addElement(path);
+                }
+                if (!files.isEmpty()) selection.ensureIndexIsVisible(files.size() - 1);
+                refresh();
+            }
+        });
+        remove.addActionListener(event -> {
+            int[] indices = selection.getSelectedIndices();
+            for (int i = indices.length - 1; i >= 0; i--) files.remove(indices[i]);
+            refresh();
+        });
+        return stack(8, row(label("01   Один JAR для Fabric", 18, TEAL), null, count),
+                label("Выберите несколько JAR с Ctrl или Shift. Можно добавлять из разных папок.", 13, MUTED),
+                row(null, scroll, stack(8, add, remove)),
+                row(null, label("Внутри будут только выбранные моды.", 13, MUTED), export));
+    }
+
     private void refresh() {
-        mod.browse.setEnabled(!busy);
-        app.browse.setEnabled(!busy);
+        count.setText("Модов в сборке — " + files.size());
+        add.setEnabled(!busy);
+        remove.setEnabled(!busy && !selection.isSelectionEmpty());
+        export.setEnabled(!busy && !files.isEmpty());
+        mod.browse.setEnabled(!busy && WINDOWS);
+        app.browse.setEnabled(!busy && WINDOWS);
         mods.browse.setEnabled(!busy && WINDOWS);
         launcher.browse.setEnabled(!busy && WINDOWS);
         includeApp.setEnabled(!busy && WINDOWS && app.value() != null);
-        export.setEnabled(!busy && mod.value() != null && app.value() != null);
         launch.setEnabled(!busy && WINDOWS && mod.value() != null
                 && launcher.value() != null && mods.value() != null);
     }
@@ -149,7 +198,7 @@ public final class ModPairApp {
         JOptionPane.showMessageDialog(window, failure.getMessage(), "ModPair", JOptionPane.ERROR_MESSAGE);
     }
 
-    private void run(String message, Operation operation, Choice... choices) {
+    private void run(String message, Operation operation, Runnable success) {
         busy = true;
         window.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         refresh();
@@ -167,7 +216,7 @@ public final class ModPairApp {
                 try {
                     status.setText(get());
                     status.setToolTipText(status.getText());
-                    for (Choice choice : choices) choice.remember();
+                    success.run();
                 } catch (ExecutionException ex) {
                     error(ex.getCause());
                 } catch (InterruptedException ex) {
@@ -178,19 +227,25 @@ public final class ModPairApp {
         }.execute();
     }
 
-    private void exportZip() {
+    private void exportJar() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Сохранить комплект");
-        chooser.setSelectedFile(new java.io.File("ModPair.zip"));
-        if (chooser.showDialog(window, "Сохранить") != JFileChooser.APPROVE_OPTION) return;
+        chooser.setDialogTitle("Сохранить мод Fabric");
+        chooser.setFileFilter(new FileNameExtensionFilter("Мод Fabric (*.jar)", "jar"));
+        chooser.setSelectedFile(new java.io.File("ModPair-Fabric.jar"));
+        if (chooser.showSaveDialog(window) != JFileChooser.APPROVE_OPTION) return;
         String name = chooser.getSelectedFile().getAbsolutePath();
-        Path destination = Path.of(name.toLowerCase(Locale.ROOT).endsWith(".zip") ? name : name + ".zip");
-        Path jar = mod.value();
-        Path exe = app.value();
-        run("Собираю архив…", () -> {
-            ModPair.exportZip(jar, exe, destination);
-            return "Готово. Архив сохранён в " + destination;
-        }, mod, app);
+        if (name.toLowerCase(Locale.ROOT).endsWith(".jar")) name = name.substring(0, name.length() - 4);
+        Path destination = Path.of(name + ".jar");
+        List<Path> inputs = Collections.list(files.elements());
+        run("Собираю мод Fabric…", () -> {
+            FabricBundle.build(inputs, destination);
+            return "Готово. Модов внутри — " + inputs.size() + ". Файл — " + destination;
+        }, () -> {
+            mod.set(destination.toString());
+            mod.remember();
+            includeApp.setSelected(false);
+            refresh();
+        });
     }
 
     private void confirmLaunch() {
@@ -217,7 +272,10 @@ public final class ModPairApp {
                 ModPair.launch(plan, ModPair::startOnWindows);
                 return plan.instance() == null ? "Лаунчер открыт. Выберите профиль и нажмите «Играть»."
                         : "Команда запуска передана Prism Launcher.";
-            }, mod, app, mods, launcher);
+            }, () -> {
+                for (Choice choice : List.of(mod, app, mods, launcher)) choice.remember();
+                includeApp.setSelected(false);
+            });
         } catch (IOException ex) {
             error(ex);
         }
@@ -241,24 +299,22 @@ public final class ModPairApp {
     private void show() {
         window.setIconImage(icon());
         window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        export.addActionListener(event -> exportZip());
+        export.addActionListener(event -> exportJar());
         launch.addActionListener(event -> confirmLaunch());
         includeApp.setOpaque(false);
         includeApp.setForeground(INK);
         includeApp.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         JPanel header = row(new JLabel(new ImageIcon(icon())), stack(2, label("ModPair", 26, INK),
-                label("Minecraft Java Edition   /   Windows", 14, MUTED)), null);
-        JPanel files = stack(10, label("01   Файлы комплекта", 18, TEAL), mod.panel, app.panel,
-                row(null, label("В ZIP будут две папки — mods и apps.", 13, MUTED), export));
-        JPanel profile = stack(10, label("02   Запуск на этом компьютере", 18, TEAL),
-                label(WINDOWS ? "Выберите папку mods нужного профиля и EXE лаунчера Minecraft."
-                        : "Запуск доступен только на Windows. Здесь можно собрать ZIP.", 13, MUTED),
-                mods.panel, launcher.panel, row(null, includeApp, launch));
-        JPanel content = stack(18, header, new JSeparator(), files, new JSeparator(), profile,
+                label("Minecraft Java Edition   /   Fabric    •    1.1.0", 14, MUTED)), null);
+        JPanel profile = stack(8, label("02   Запуск на Windows", 18, TEAL),
+                label(WINDOWS ? "Приложение остаётся на компьютере и запускается по подтверждению."
+                        : "На этой системе можно собрать JAR. Для совместного запуска нужна Windows.", 13, MUTED),
+                mod.panel, mods.panel, launcher.panel, app.panel, row(null, includeApp, launch));
+        JPanel content = stack(12, header, new JSeparator(), bundlePanel(), new JSeparator(), profile,
                 new JSeparator(), status);
         content.setOpaque(true);
         content.setBackground(PAPER);
-        content.setBorder(new EmptyBorder(22, 28, 22, 28));
+        content.setBorder(new EmptyBorder(14, 24, 14, 24));
         window.setContentPane(content);
         refresh();
         window.pack();
